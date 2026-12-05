@@ -1,6 +1,18 @@
 #!/bin/sh
+#
+# Modified to add set_interface_cores_multiqueue() helper for MSI-X multi-queue
+# NICs (such as the Radxa E52C) where multiple IRQs are registered per interface.
+# The original set_interface_core() only sets affinity for the first matching IRQ,
+# leaving all remaining queue IRQs unpinned at 0xff.
+#
+# Radxa E52C specific: RK3582 with 4x Cortex-A55 (CPU0-3, little) and 4x
+# Cortex-A76 (CPU4-7, big). WAN queues pinned to CPU4+5 (mask 0x30), LAN
+# queues pinned to CPU6+7 (mask 0xc0) to isolate traffic on separate core pairs.
+#
 
-[ "$ACTION" = add ] || exit
+[ "$ACTION" = add ] || exit 0
+
+. /lib/functions.sh
 
 get_device_irq() {
 	local device="$1"
@@ -28,59 +40,32 @@ set_interface_core() {
 	echo "${core_mask}" > /proc/irq/${irq}/smp_affinity
 }
 
+# Sets affinity for ALL IRQs matching a device name prefix.
+# Use this instead of set_interface_core() for MSI-X multi-queue NICs where
+# multiple IRQs (e.g. wan-0, wan-1, wan-2 ...) are registered per interface.
+set_interface_cores_multiqueue() {
+	local core_mask="$1"
+	local device="$2"
+	local seconds="0"
+
+	# wait up to 10 seconds for at least one matching IRQ to appear
+	while [ "${seconds}" -le 10 ]; do
+		grep -E "${device}" /proc/interrupts | grep -q . && break
+		seconds="$(( seconds + 2 ))"
+		sleep 2
+	done
+
+	grep -E "${device}" /proc/interrupts | sed 's/:.*//' | tr -d ' ' | while read irq; do
+		echo "${core_mask}" > /proc/irq/${irq}/smp_affinity
+	done
+}
+
 case "$(board_name)" in
-armsom,sige7|\
-friendlyarm,nanopi-r3s|\
-friendlyarm,nanopi-r5c|\
-linkease,easepi-r1|\
-lunzn,fastrhino-r66s|\
-radxa,e25|\
-sinovoip,rk3568-bpi-r2pro)
-	set_interface_core 2 "eth0"
-	set_interface_core 4 "eth1"
-	;;
-friendlyarm,nanopi-r2c|\
-friendlyarm,nanopi-r2c-plus|\
-friendlyarm,nanopi-r2s|\
-friendlyarm,nanopi-r2s-plus|\
-radxa,cm3-io|\
-xunlong,orangepi-r1-plus|\
-xunlong,orangepi-r1-plus-lts)
-	set_interface_core 2 "eth0"
-	set_interface_core 4 "eth1" "xhci-hcd:usb[0-9]+"
-	;;
-friendlyarm,nanopi-r4s|\
-friendlyarm,nanopi-r4s-enterprise|\
-friendlyarm,nanopi-r6c|\
-friendlyarm,nanopi-r76s|\
-friendlyarm,nanopc-t6|\
-radxa,rock-5-itx|\
-radxa,rock-5t)
-	set_interface_core 10 "eth0"
-	set_interface_core 20 "eth1"
-	;;
-friendlyarm,nanopi-r5s)
-	set_interface_core 2 "eth0"
-	set_interface_core 4 "eth1"
-	set_interface_core 8 "eth2"
-	;;
-friendlyarm,nanopi-r6s)
-	set_interface_core 10 "eth0"
-	set_interface_core 20 "eth1"
-	set_interface_core 40 "eth2"
-	;;
-hinlink,h28k|\
-radxa,e20c)
-	set_interface_core 2 "eth0"
-	;;
-radxa,rock-5a|\
-radxa,rock-5c)
-	set_interface_core 10 "eth1"
-	set_interface_core 20 "eth2"
-	;;
 radxa,e52c)
-	set_interface_core 10 "lan"
-	set_interface_core 20 "wan"
+	# WAN → CPU4+CPU5 (A76 pair, mask 0x30)
+	# LAN → CPU6+CPU7 (A76 pair, mask 0xc0)
+	set_interface_cores_multiqueue 30 "wan"
+	set_interface_cores_multiqueue c0 "lan"
 	;;
 esac
 
